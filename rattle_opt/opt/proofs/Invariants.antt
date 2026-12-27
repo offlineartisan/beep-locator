@@ -1,0 +1,148 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.beep_locator_opt.crate.given use
+    bandpass_hilbert_mask_opt-given, complex_envelope_opt-given, corr_conj_mul_opt-given,
+    corr_fused_hilbert_opt-given, hilbert_rfft_mask_opt-given
+from Rattle.beep_locator_opt.specs use
+    bl_cabs64, bl_neg_i_cim, bl_neg_i_im, bl_neg_i_re, clane_f64, conj_cmul64, lane_f64
+from RattleIeee.Arithmetic use mul
+from RattleIeee.Float use binary64
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub hilbert_rfft_mask_opt {𝓁} : hilbert_rfft_mask_opt-given {𝓁, _}
+hilbert_rfft_mask_opt = record {
+  hm_simd = λ now.
+    (now.i ≤ now.m)
+    × (length now.hr.old ≡ now.m)
+    × (length now.hi.old ≡ now.m)
+    × ((k : ℕ) → k < now.i →
+        (lane_f64 now.hr.old k ≡ bl_neg_i_re (lane_f64 now.xi.now k))
+        × (lane_f64 now.hi.old k ≡ bl_neg_i_im (lane_f64 now.xr.now k)));
+  hm_simd-measure = λ now. now.m - now.i;
+  hm_tail = λ now.
+    (now.i ≤ now.m)
+    × (length now.hr.old ≡ now.m)
+    × (length now.hi.old ≡ now.m)
+    × ((k : ℕ) → k < now.i →
+        (lane_f64 now.hr.old k ≡ bl_neg_i_re (lane_f64 now.xi.now k))
+        × (lane_f64 now.hi.old k ≡ bl_neg_i_im (lane_f64 now.xr.now k)));
+  hm_tail-measure = λ now. now.m - now.i;
+}
+
+abbrev pub corr_conj_mul_opt {𝓁} : corr_conj_mul_opt-given {𝓁, _}
+corr_conj_mul_opt = record {
+  cm_simd = λ now.
+    (now.i ≤ now.m)
+    × (length now.sr.old ≡ now.m)
+    × (length now.si.old ≡ now.m)
+    × ((k : ℕ) → k < now.i →
+        (clane_f64 now.sr.old k, clane_f64 now.si.old k)
+        ≡ conj_cmul64
+            (lane_f64 now.xr.now k) (lane_f64 now.xi.now k)
+            (lane_f64 now.tr.now k) (lane_f64 now.ti.now k));
+  cm_simd-measure = λ now. now.m - now.i;
+  cm_tail = λ now.
+    (now.i ≤ now.m)
+    × (length now.sr.old ≡ now.m)
+    × (length now.si.old ≡ now.m)
+    × ((k : ℕ) → k < now.i →
+        (clane_f64 now.sr.old k, clane_f64 now.si.old k)
+        ≡ conj_cmul64
+            (lane_f64 now.xr.now k) (lane_f64 now.xi.now k)
+            (lane_f64 now.tr.now k) (lane_f64 now.ti.now k));
+  cm_tail-measure = λ now. now.m - now.i;
+}
+
+abbrev pub corr_fused_hilbert_opt {𝓁} : corr_fused_hilbert_opt-given {𝓁, _}
+corr_fused_hilbert_opt = record {
+  cf_simd = λ now.
+    (now.i ≤ now.m)
+    × (length now.sr.old ≡ now.m)
+    × (length now.si.old ≡ now.m)
+    × (length now.hr.old ≡ now.m)
+    × (length now.hi.old ≡ now.m)
+    × ((k : ℕ) → k < now.i →
+        ((clane_f64 now.sr.old k, clane_f64 now.si.old k)
+            ≡ conj_cmul64
+                (lane_f64 now.xr.now k) (lane_f64 now.xi.now k)
+                (lane_f64 now.tr.now k) (lane_f64 now.ti.now k))
+        × (clane_f64 now.hr.old k
+            ≡ (conj_cmul64
+                (lane_f64 now.xr.now k) (lane_f64 now.xi.now k)
+                (lane_f64 now.tr.now k) (lane_f64 now.ti.now k)).1)
+        × (clane_f64 now.hi.old k
+            ≡ bl_neg_i_cim (conj_cmul64
+                (lane_f64 now.xr.now k) (lane_f64 now.xi.now k)
+                (lane_f64 now.tr.now k) (lane_f64 now.ti.now k)).0));
+  cf_simd-measure = λ now. now.m - now.i;
+  cf_tail = λ now.
+    (now.i ≤ now.m)
+    × (length now.sr.old ≡ now.m)
+    × (length now.si.old ≡ now.m)
+    × (length now.hr.old ≡ now.m)
+    × (length now.hi.old ≡ now.m)
+    × ((k : ℕ) → k < now.i →
+        ((clane_f64 now.sr.old k, clane_f64 now.si.old k)
+            ≡ conj_cmul64
+                (lane_f64 now.xr.now k) (lane_f64 now.xi.now k)
+                (lane_f64 now.tr.now k) (lane_f64 now.ti.now k))
+        × (clane_f64 now.hr.old k
+            ≡ (conj_cmul64
+                (lane_f64 now.xr.now k) (lane_f64 now.xi.now k)
+                (lane_f64 now.tr.now k) (lane_f64 now.ti.now k)).1)
+        × (clane_f64 now.hi.old k
+            ≡ bl_neg_i_cim (conj_cmul64
+                (lane_f64 now.xr.now k) (lane_f64 now.xi.now k)
+                (lane_f64 now.tr.now k) (lane_f64 now.ti.now k)).0));
+  cf_tail-measure = λ now. now.m - now.i;
+}
+
+abbrev pub bandpass_hilbert_mask_opt {𝓁} : bandpass_hilbert_mask_opt-given {𝓁, _}
+bandpass_hilbert_mask_opt = record {
+  bp_simd = λ now.
+    (now.i ≤ now.m)
+    × (length now.yr.old ≡ now.m)
+    × (length now.yi.old ≡ now.m)
+    × (length now.hr.old ≡ now.m)
+    × (length now.hi.old ≡ now.m)
+    × ((k : ℕ) → k < now.i →
+        (clane_f64 now.yr.old k ≡ mul binary64 (lane_f64 now.xr.now k) (lane_f64 now.mask.now k))
+        × (clane_f64 now.yi.old k ≡ mul binary64 (lane_f64 now.xi.now k) (lane_f64 now.mask.now k))
+        × (clane_f64 now.hr.old k ≡ mul binary64 (lane_f64 now.xi.now k) (lane_f64 now.mask.now k))
+        × (clane_f64 now.hi.old k
+            ≡ bl_neg_i_cim (mul binary64 (lane_f64 now.xr.now k) (lane_f64 now.mask.now k))));
+  bp_simd-measure = λ now. now.m - now.i;
+  bp_tail = λ now.
+    (now.i ≤ now.m)
+    × (length now.yr.old ≡ now.m)
+    × (length now.yi.old ≡ now.m)
+    × (length now.hr.old ≡ now.m)
+    × (length now.hi.old ≡ now.m)
+    × ((k : ℕ) → k < now.i →
+        (clane_f64 now.yr.old k ≡ mul binary64 (lane_f64 now.xr.now k) (lane_f64 now.mask.now k))
+        × (clane_f64 now.yi.old k ≡ mul binary64 (lane_f64 now.xi.now k) (lane_f64 now.mask.now k))
+        × (clane_f64 now.hr.old k ≡ mul binary64 (lane_f64 now.xi.now k) (lane_f64 now.mask.now k))
+        × (clane_f64 now.hi.old k
+            ≡ bl_neg_i_cim (mul binary64 (lane_f64 now.xr.now k) (lane_f64 now.mask.now k))));
+  bp_tail-measure = λ now. now.m - now.i;
+}
+
+abbrev pub complex_envelope_opt {𝓁} : complex_envelope_opt-given {𝓁, _}
+complex_envelope_opt = record {
+  env_simd = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ now.n)
+    × ((k : ℕ) → k < now.i →
+        clane_f64 now.out.old k ≡ bl_cabs64 (lane_f64 now.re.now k) (lane_f64 now.im.now k));
+  env_simd-measure = λ now. now.n - now.i;
+  env_tail = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ now.n)
+    × ((k : ℕ) → k < now.i →
+        clane_f64 now.out.old k ≡ bl_cabs64 (lane_f64 now.re.now k) (lane_f64 now.im.now k));
+  env_tail-measure = λ now. now.n - now.i;
+}

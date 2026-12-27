@@ -1,0 +1,33 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Beep-locator DSP specifications. Reuses `dsp_core` Lanes and Complex specs
+-- with zero duplication.
+
+from Prim.Native.Nat use ℕ, ◌-◌
+from Rattle.dsp_core.specs.Complex use cmul64, cmul_q_im, cmul_q_re, conj_cmul64
+from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64, one64, two64, zero64
+from RattleIeee.Arithmetic use add, mul, sqrt
+from RattleIeee.Float use Float, binary64, canonicalize, neg
+from std.Bool use Bool, cond, false, true
+
+-- Exact complex magnitude sqrt(re^2 + im^2) in IEEE-754 binary64 (non-FMA).
+abbrev pub bl_cabs64 : Float → Float → Float
+bl_cabs64 re im = sqrt binary64 (add binary64 (mul binary64 re re) (mul binary64 im im))
+
+-- Exact rotation by -i: (re, im) -> (im, -re).
+abbrev pub bl_neg_i_re : Float → Float
+bl_neg_i_re im = im
+
+abbrev pub bl_neg_i_im : Float → Float
+bl_neg_i_im re = neg re
+
+-- Canonicalized -i rotation after an arithmetic operation (e.g. conj_cmul64 / mul64).
+abbrev pub bl_neg_i_cre : Float → Float
+bl_neg_i_cre im = canonicalize im
+
+abbrev pub bl_neg_i_cim : Float → Float
+bl_neg_i_cim re = canonicalize (neg re)
+
+-- Upper exclusive bound of interior bins in a one-sided rfft spectrum of length m:
+-- excludes the Nyquist bin (m - 1) when the time-domain length n is even and m > 1.
+abbrev pub bl_hilbert_hi : ℕ → Bool → ℕ
+bl_hilbert_hi m even_n = cond even_n (m - 1) m

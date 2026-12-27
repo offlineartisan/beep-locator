@@ -1,0 +1,217 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.beep_locator_opt.crate.needs use
+    bandpass_hilbert_mask_opt-bp_simd-preserved-goal, complex_envelope_opt-env_simd-preserved-goal,
+    corr_conj_mul_opt-cm_simd-preserved-goal, corr_fused_hilbert_opt-cf_simd-preserved-goal,
+    hilbert_rfft_mask_opt-hm_simd-preserved-goal
+from Rattle.beep_locator_opt.specs use
+    bl_cabs64, bl_neg_i_cim, bl_neg_i_im, bl_neg_i_re, clane_f64, cmul64, cmul_q_im, cmul_q_re,
+    conj_cmul64, lane_f64, one64, zero64
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.core.specs.Lemmas.Numbers.Simd use lanes
+from Rattle.dsp_core.specs.Lemmas.Canon use canon, canon-neg, sqrt-canon
+from Rattle.dsp_core.specs.Lemmas.SimdLanes64 use
+    clane_f64_set_other, clane_f64_set_same, elem_lane_f64, lane_f64_set_other, lane_f64_set_same,
+    simd_add64_cc, simd_mul64, simd_neg64, simd_sqrt64
+from RattleFloats.Solve.Rat use alike, atom, ring
+from RattleIeee.Arithmetic use add, mul, sqrt
+from RattleIeee.Float use Float, binary64, canonicalize, neg
+from native.List use elements, get_elem?-eq-get_or, lengths
+from reals.Rational.Rat use ℚ, 𝟘, 𝟙, ◌-◌ as ◌-ℚ◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- Exact algebraic identity over ℚ: multiplying (ar, ai) by -i = (0, -1) equals (ai, -ar).
+pub bl_hilbert_neg_i_re_q : (ar ai : ℚ) → cmul_q_re ar ai 𝟘 (𝟘 -ℚ 𝟙) ≡ ai
+bl_hilbert_neg_i_re_q ar ai = ring (reify atom) unfold alike in tt
+
+pub bl_hilbert_neg_i_im_q : (ar ai : ℚ) → cmul_q_im ar ai 𝟘 (𝟘 -ℚ 𝟙) ≡ 𝟘 -ℚ ar
+bl_hilbert_neg_i_im_q ar ai = ring (reify atom) unfold alike in tt
+
+pub ruleset default_tactic =
+    ( auto, with_elements, canon, lanes, elements, lengths, get_elem?-eq-get_or
+    , elem_lane_f64, lane_f64_set_same, lane_f64_set_other
+    , clane_f64_set_same, clane_f64_set_other
+    , simd_add64_cc, simd_mul64, simd_neg64, simd_sqrt64 )
+
+pub hilbert_rfft_mask_opt-hm_simd-preserved {𝓁} : hilbert_rfft_mask_opt-hm_simd-preserved-goal {𝓁}
+hilbert_rfft_mask_opt-hm_simd-preserved known =
+    let i = known.hm_simd.i in
+    ( omega
+    , known.store_f64x4.ensures.len ∙ known.hm_simd.invariant.1
+    , known.store_f64x4-2.ensures.len ∙ known.hm_simd.invariant.2
+    , λ k hk.
+        let cases : (k < i) ⊎ (i ≤ k) = omega in
+        elim cases [
+          | inl lt_i ↦
+              let prev = known.hm_simd.invariant.3 k lt_i in
+              ( known.store_f64x4.ensures.before k lt_i ∙ prev.0
+              , known.store_f64x4-2.ensures.before k lt_i ∙ prev.1 )
+          | inr ge_i ↦
+              let l : ℕ = k - i in
+              let hkl : i + l ≡ k = omega in
+              let hlt : l < 4 = omega in
+              let hhr : lane_f64 known.borrow-store_f64x4.new k ≡ lane_f64 known.args.xi.now k =
+                ap (lane_f64 known.borrow-store_f64x4.new) (sym hkl)
+                ∙ known.store_f64x4.ensures.inside l hlt
+                ∙ known.load_f64x4-iv.ensures.value l hlt
+                ∙ ap (lane_f64 known.args.xi.now) hkl in
+              let hneg = simd_neg64 known.load_f64x4-rv.result known.neg.result l known.neg.ensures.value omega in
+              let hhi : lane_f64 known.borrow-store_f64x4-2.new k ≡ neg (lane_f64 known.args.xr.now k) =
+                ap (lane_f64 known.borrow-store_f64x4-2.new) (sym hkl)
+                ∙ known.store_f64x4-2.ensures.inside l hlt
+                ∙ hneg
+                ∙ ap neg (known.load_f64x4-rv.ensures.value l hlt ∙ ap (lane_f64 known.args.xr.now) hkl) in
+              (hhr, hhi)
+        ] )
+
+pub corr_conj_mul_opt-cm_simd-preserved {𝓁} : corr_conj_mul_opt-cm_simd-preserved-goal {𝓁}
+corr_conj_mul_opt-cm_simd-preserved known =
+    let i = known.cm_simd.i in
+    ( omega
+    , known.store_f64x4.ensures.len ∙ known.cm_simd.invariant.1
+    , known.store_f64x4-2.ensures.len ∙ known.cm_simd.invariant.2
+    , λ k hk.
+        let cases : (k < i) ⊎ (i ≤ k) = omega in
+        elim cases [
+          | inl lt_i ↦
+              let prev = known.cm_simd.invariant.3 k lt_i in
+              let hsr = ap canonicalize (known.store_f64x4.ensures.before k lt_i) in
+              let hsi = ap canonicalize (known.store_f64x4-2.ensures.before k lt_i) in
+              grind_qf only (hsr, hsi, prev)
+          | inr ge_i ↦
+              let l : ℕ = k - i in
+              let hkl : i + l ≡ k = omega in
+              let hlt : l < 4 = omega in
+              let hsr : clane_f64 known.borrow-store_f64x4.new k ≡ clane_f64 known.conj_cmul_f64x4-srv.result.0 l =
+                ap (clane_f64 known.borrow-store_f64x4.new) (sym hkl)
+                ∙ ap canonicalize (known.store_f64x4.ensures.inside l hlt) in
+              let hsi : clane_f64 known.borrow-store_f64x4-2.new k ≡ clane_f64 known.conj_cmul_f64x4-srv.result.1 l =
+                ap (clane_f64 known.borrow-store_f64x4-2.new) (sym hkl)
+                ∙ ap canonicalize (known.store_f64x4-2.ensures.inside l hlt) in
+              let hc = known.conj_cmul_f64x4-srv.ensures.value l hlt in
+              let hxr = known.load_f64x4-xrv.ensures.value l hlt ∙ ap (lane_f64 known.args.xr.now) hkl in
+              let hxi = known.load_f64x4-xiv.ensures.value l hlt ∙ ap (lane_f64 known.args.xi.now) hkl in
+              let htr = known.load_f64x4-trv.ensures.value l hlt ∙ ap (lane_f64 known.args.tr.now) hkl in
+              let hti = known.load_f64x4-tiv.ensures.value l hlt ∙ ap (lane_f64 known.args.ti.now) hkl in
+              grind_qf only (hsr, hsi, hc, hxr, hxi, htr, hti)
+        ] )
+
+pub corr_fused_hilbert_opt-cf_simd-preserved {𝓁} : corr_fused_hilbert_opt-cf_simd-preserved-goal {𝓁}
+corr_fused_hilbert_opt-cf_simd-preserved known =
+    let i = known.cf_simd.i in
+    ( omega
+    , known.store_f64x4.ensures.len ∙ known.cf_simd.invariant.1
+    , known.store_f64x4-2.ensures.len ∙ known.cf_simd.invariant.2
+    , known.store_f64x4-3.ensures.len ∙ known.cf_simd.invariant.3
+    , known.store_f64x4-4.ensures.len ∙ known.cf_simd.invariant.4
+    , λ k hk.
+        let cases : (k < i) ⊎ (i ≤ k) = omega in
+        elim cases [
+          | inl lt_i ↦
+              let prev = known.cf_simd.invariant.5 k lt_i in
+              let hsr = ap canonicalize (known.store_f64x4.ensures.before k lt_i) in
+              let hsi = ap canonicalize (known.store_f64x4-2.ensures.before k lt_i) in
+              let hhr = ap canonicalize (known.store_f64x4-3.ensures.before k lt_i) in
+              let hhi = ap canonicalize (known.store_f64x4-4.ensures.before k lt_i) in
+              grind_qf only (hsr, hsi, hhr, hhi, prev)
+          | inr ge_i ↦
+              let l : ℕ = k - i in
+              let hkl : i + l ≡ k = omega in
+              let hlt : l < 4 = omega in
+              let hsr : clane_f64 known.borrow-store_f64x4.new k ≡ clane_f64 known.conj_cmul_f64x4-srv.result.0 l =
+                ap (clane_f64 known.borrow-store_f64x4.new) (sym hkl)
+                ∙ ap canonicalize (known.store_f64x4.ensures.inside l hlt) in
+              let hsi : clane_f64 known.borrow-store_f64x4-2.new k ≡ clane_f64 known.conj_cmul_f64x4-srv.result.1 l =
+                ap (clane_f64 known.borrow-store_f64x4-2.new) (sym hkl)
+                ∙ ap canonicalize (known.store_f64x4-2.ensures.inside l hlt) in
+              let hhr : clane_f64 known.borrow-store_f64x4-3.new k ≡ clane_f64 known.conj_cmul_f64x4-srv.result.1 l =
+                ap (clane_f64 known.borrow-store_f64x4-3.new) (sym hkl)
+                ∙ ap canonicalize (known.store_f64x4-3.ensures.inside l hlt) in
+              let hneg = simd_neg64 known.conj_cmul_f64x4-srv.result.0 known.neg.result l known.neg.ensures.value omega in
+              let hhi : clane_f64 known.borrow-store_f64x4-4.new k ≡ canonicalize (neg (clane_f64 known.conj_cmul_f64x4-srv.result.0 l)) =
+                ap (clane_f64 known.borrow-store_f64x4-4.new) (sym hkl)
+                ∙ ap canonicalize (known.store_f64x4-4.ensures.inside l hlt ∙ hneg)
+                ∙ sym (canon-neg (lane_f64 known.conj_cmul_f64x4-srv.result.0 l)) in
+              let hc = known.conj_cmul_f64x4-srv.ensures.value l hlt in
+              let hxr = known.load_f64x4-xrv.ensures.value l hlt ∙ ap (lane_f64 known.args.xr.now) hkl in
+              let hxi = known.load_f64x4-xiv.ensures.value l hlt ∙ ap (lane_f64 known.args.xi.now) hkl in
+              let htr = known.load_f64x4-trv.ensures.value l hlt ∙ ap (lane_f64 known.args.tr.now) hkl in
+              let hti = known.load_f64x4-tiv.ensures.value l hlt ∙ ap (lane_f64 known.args.ti.now) hkl in
+              grind_qf only (hsr, hsi, hhr, hhi, hc, hxr, hxi, htr, hti)
+        ] )
+
+pub bandpass_hilbert_mask_opt-bp_simd-preserved {𝓁} : bandpass_hilbert_mask_opt-bp_simd-preserved-goal {𝓁}
+bandpass_hilbert_mask_opt-bp_simd-preserved known =
+    let i = known.bp_simd.i in
+    ( omega
+    , known.store_f64x4.ensures.len ∙ known.bp_simd.invariant.1
+    , known.store_f64x4-2.ensures.len ∙ known.bp_simd.invariant.2
+    , known.store_f64x4-3.ensures.len ∙ known.bp_simd.invariant.3
+    , known.store_f64x4-4.ensures.len ∙ known.bp_simd.invariant.4
+    , λ k hk.
+        let cases : (k < i) ⊎ (i ≤ k) = omega in
+        elim cases [
+          | inl lt_i ↦
+              let prev = known.bp_simd.invariant.5 k lt_i in
+              let hyr = ap canonicalize (known.store_f64x4.ensures.before k lt_i) in
+              let hyi = ap canonicalize (known.store_f64x4-2.ensures.before k lt_i) in
+              let hhr = ap canonicalize (known.store_f64x4-3.ensures.before k lt_i) in
+              let hhi = ap canonicalize (known.store_f64x4-4.ensures.before k lt_i) in
+              grind_qf only (hyr, hyi, hhr, hhi, prev)
+          | inr ge_i ↦
+              let l : ℕ = k - i in
+              let hkl : i + l ≡ k = omega in
+              let hlt : l < 4 = omega in
+              let hmr = simd_mul64 known.load_f64x4-xrv.result known.load_f64x4-mv.result known.mul-yrv.result l known.mul-yrv.ensures.value omega omega in
+              let hmi = simd_mul64 known.load_f64x4-xiv.result known.load_f64x4-mv.result known.mul-yiv.result l known.mul-yiv.ensures.value omega omega in
+              let hneg = simd_neg64 known.mul-yrv.result known.neg.result l known.neg.ensures.value omega in
+              let hyr : clane_f64 known.borrow-store_f64x4.new k ≡ clane_f64 known.mul-yrv.result l =
+                ap (clane_f64 known.borrow-store_f64x4.new) (sym hkl)
+                ∙ ap canonicalize (known.store_f64x4.ensures.inside l hlt) in
+              let hyi : clane_f64 known.borrow-store_f64x4-2.new k ≡ clane_f64 known.mul-yiv.result l =
+                ap (clane_f64 known.borrow-store_f64x4-2.new) (sym hkl)
+                ∙ ap canonicalize (known.store_f64x4-2.ensures.inside l hlt) in
+              let hhr : clane_f64 known.borrow-store_f64x4-3.new k ≡ clane_f64 known.mul-yiv.result l =
+                ap (clane_f64 known.borrow-store_f64x4-3.new) (sym hkl)
+                ∙ ap canonicalize (known.store_f64x4-3.ensures.inside l hlt) in
+              let hhi : clane_f64 known.borrow-store_f64x4-4.new k ≡ canonicalize (neg (clane_f64 known.mul-yrv.result l)) =
+                ap (clane_f64 known.borrow-store_f64x4-4.new) (sym hkl)
+                ∙ ap canonicalize (known.store_f64x4-4.ensures.inside l hlt ∙ hneg)
+                ∙ sym (canon-neg (lane_f64 known.mul-yrv.result l)) in
+              let hxr = known.load_f64x4-xrv.ensures.value l hlt ∙ ap (lane_f64 known.args.xr.now) hkl in
+              let hxi = known.load_f64x4-xiv.ensures.value l hlt ∙ ap (lane_f64 known.args.xi.now) hkl in
+              let hmv = known.load_f64x4-mv.ensures.value l hlt ∙ ap (lane_f64 known.args.mask.now) hkl in
+              grind_qf only (hyr, hyi, hhr, hhi, hmr, hmi, hxr, hxi, hmv)
+        ] )
+
+pub complex_envelope_opt-env_simd-preserved {𝓁} : complex_envelope_opt-env_simd-preserved-goal {𝓁}
+complex_envelope_opt-env_simd-preserved known =
+    let i = known.env_simd.i in
+    ( omega
+    , known.store_f64x4.ensures.len ∙ known.env_simd.invariant.1
+    , λ k hk.
+        let cases : (k < i) ⊎ (i ≤ k) = omega in
+        elim cases [
+          | inl lt_i ↦
+              let prev = known.env_simd.invariant.2 k lt_i in
+              ap canonicalize (known.store_f64x4.ensures.before k lt_i) ∙ prev
+          | inr ge_i ↦
+              let l : ℕ = k - i in
+              let hkl : i + l ≡ k = omega in
+              let hlt : l < 4 = omega in
+              let hm1 = simd_mul64 known.load_f64x4-rv.result known.load_f64x4-rv.result known.mul.result l known.mul.ensures.value omega omega in
+              let hm2 = simd_mul64 known.load_f64x4-iv.result known.load_f64x4-iv.result known.mul-2.result l known.mul-2.ensures.value omega omega in
+              let hadd = simd_add64_cc known.mul.result known.mul-2.result known.add-sq.result l known.add-sq.ensures.value omega omega in
+              let hsq = simd_sqrt64 known.add-sq.result known.sqrt.result l known.sqrt.ensures.value omega in
+              let hout : clane_f64 known.borrow-store_f64x4.new k ≡ clane_f64 known.sqrt.result l =
+                ap (clane_f64 known.borrow-store_f64x4.new) (sym hkl)
+                ∙ ap canonicalize (known.store_f64x4.ensures.inside l hlt) in
+              let hre = known.load_f64x4-rv.ensures.value l hlt ∙ ap (lane_f64 known.args.re.now) hkl in
+              let him = known.load_f64x4-iv.ensures.value l hlt ∙ ap (lane_f64 known.args.im.now) hkl in
+              let hsc = sym (sqrt-canon binary64 (lane_f64 known.add-sq.result l)) in
+              grind_qf only (hout, hsq, hsc, hadd, hm1, hm2, hre, him)
+        ] )

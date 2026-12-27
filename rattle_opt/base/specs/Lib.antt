@@ -1,0 +1,7 @@
+-- SPDX-License-Identifier: Apache-2.0
+pub mod Dsp
+
+pub from Rattle.beep_locator_base.specs.Dsp use
+    bl_cabs64, bl_hilbert_hi, bl_neg_i_cim, bl_neg_i_cre, bl_neg_i_im, bl_neg_i_re
+pub from Rattle.dsp_core.specs.Complex use cmul64, cmul_q_im, cmul_q_re, conj_cmul64
+pub from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64, one64, two64, zero64

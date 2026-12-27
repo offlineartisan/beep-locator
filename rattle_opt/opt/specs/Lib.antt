@@ -1,0 +1,6 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Re-export all specifications from `beep_locator_base` with zero duplication.
+
+pub from Rattle.beep_locator_base.specs use
+    bl_cabs64, bl_hilbert_hi, bl_neg_i_cim, bl_neg_i_cre, bl_neg_i_im, bl_neg_i_re,
+    clane_f64, cmul64, cmul_q_im, cmul_q_re, conj_cmul64, lane_f64, one64, two64, zero64

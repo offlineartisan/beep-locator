@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: Apache-2.0
+#![targets("x86_64-linux")]
+#![total]
+
+//! C ABI FFI bridge (`beep_locator_bridge`) exporting paired scalar reference
+//! (`beep_locator_base`) and fused/AVX2-vectorized (`beep_locator_opt`) kernels
+//! for `simonw/beep-locator`.
+
+use beep_locator_base::{
+    bandpass_mask_base, complex_envelope_base, corr_conj_mul_base, hilbert_full_scale_base,
+    hilbert_rfft_mask_base,
+};
+use beep_locator_opt::{
+    bandpass_hilbert_mask_opt, complex_envelope_opt, corr_conj_mul_opt, corr_fused_hilbert_opt,
+    hilbert_rfft_mask_opt,
+};
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bl_hilbert_full_scale_base(
+    xr: &[f64],
+    xi: &[f64],
+    out_r: &mut [f64],
+    out_i: &mut [f64],
+    n: usize,
+)
+    requires {
+        (length xr.now ≡ n) × (length xi.now ≡ n)
+        × (length out_r.old ≡ n) × (length out_i.old ≡ n)
+    }
+    ensures { (length out_r.new ≡ n) × (length out_i.new ≡ n) }
+{
+    hilbert_full_scale_base(xr, xi, out_r, out_i, n);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bl_hilbert_rfft_mask_base(
+    xr: &[f64],
+    xi: &[f64],
+    hr: &mut [f64],
+    hi: &mut [f64],
+    m: usize,
+    even_n: u32,
+)
+    requires {
+        (length xr.now ≡ m) × (length xi.now ≡ m)
+        × (length hr.old ≡ m) × (length hi.old ≡ m)
+        × (even_n ≢ 0 → 2 ≤ m)
+    }
+    ensures { (length hr.new ≡ m) × (length hi.new ≡ m) }
+{
+    hilbert_rfft_mask_base(xr, xi, hr, hi, m, even_n != 0);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bl_hilbert_rfft_mask_opt(
+    xr: &[f64],
+    xi: &[f64],
+    hr: &mut [f64],
+    hi: &mut [f64],
+    m: usize,
+    even_n: u32,
+)
+    requires {
+        (length xr.now ≡ m) × (length xi.now ≡ m)
+        × (length hr.old ≡ m) × (length hi.old ≡ m)
+        × (even_n ≢ 0 → 2 ≤ m)
+    }
+    ensures { (length hr.new ≡ m) × (length hi.new ≡ m) }
+{
+    hilbert_rfft_mask_opt(xr, xi, hr, hi, m, even_n != 0);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bl_corr_conj_mul_base(
+    xr: &[f64],
+    xi: &[f64],
+    tr: &[f64],
+    ti: &[f64],
+    sr: &mut [f64],
+    si: &mut [f64],
+    m: usize,
+)
+    requires {
+        (length xr.now ≡ m) × (length xi.now ≡ m)
+        × (length tr.now ≡ m) × (length ti.now ≡ m)
+        × (length sr.old ≡ m) × (length si.old ≡ m)
+    }
+    ensures { (length sr.new ≡ m) × (length si.new ≡ m) }
+{
+    corr_conj_mul_base(xr, xi, tr, ti, sr, si, m);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bl_corr_conj_mul_opt(
+    xr: &[f64],
+    xi: &[f64],
+    tr: &[f64],
+    ti: &[f64],
+    sr: &mut [f64],
+    si: &mut [f64],
+    m: usize,
+)
+    requires {
+        (length xr.now ≡ m) × (length xi.now ≡ m)
+        × (length tr.now ≡ m) × (length ti.now ≡ m)
+        × (length sr.old ≡ m) × (length si.old ≡ m)
+    }
+    ensures { (length sr.new ≡ m) × (length si.new ≡ m) }
+{
+    corr_conj_mul_opt(xr, xi, tr, ti, sr, si, m);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bl_corr_fused_hilbert_opt(
+    xr: &[f64],
+    xi: &[f64],
+    tr: &[f64],
+    ti: &[f64],
+    sr: &mut [f64],
+    si: &mut [f64],
+    hr: &mut [f64],
+    hi: &mut [f64],
+    m: usize,
+    even_n: u32,
+)
+    requires {
+        (length xr.now ≡ m) × (length xi.now ≡ m)
+        × (length tr.now ≡ m) × (length ti.now ≡ m)
+        × (length sr.old ≡ m) × (length si.old ≡ m)
+        × (length hr.old ≡ m) × (length hi.old ≡ m)
+        × (even_n ≢ 0 → 2 ≤ m)
+    }
+    ensures {
+        (length sr.new ≡ m) × (length si.new ≡ m)
+        × (length hr.new ≡ m) × (length hi.new ≡ m)
+    }
+{
+    corr_fused_hilbert_opt(xr, xi, tr, ti, sr, si, hr, hi, m, even_n != 0);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bl_bandpass_mask_base(
+    xr: &[f64],
+    xi: &[f64],
+    mask: &[f64],
+    yr: &mut [f64],
+    yi: &mut [f64],
+    m: usize,
+)
+    requires {
+        (length xr.now ≡ m) × (length xi.now ≡ m) × (length mask.now ≡ m)
+        × (length yr.old ≡ m) × (length yi.old ≡ m)
+    }
+    ensures { (length yr.new ≡ m) × (length yi.new ≡ m) }
+{
+    bandpass_mask_base(xr, xi, mask, yr, yi, m);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bl_bandpass_hilbert_mask_opt(
+    xr: &[f64],
+    xi: &[f64],
+    mask: &[f64],
+    yr: &mut [f64],
+    yi: &mut [f64],
+    hr: &mut [f64],
+    hi: &mut [f64],
+    m: usize,
+    even_n: u32,
+)
+    requires {
+        (length xr.now ≡ m) × (length xi.now ≡ m) × (length mask.now ≡ m)
+        × (length yr.old ≡ m) × (length yi.old ≡ m)
+        × (length hr.old ≡ m) × (length hi.old ≡ m)
+        × (even_n ≢ 0 → 2 ≤ m)
+    }
+    ensures {
+        (length yr.new ≡ m) × (length yi.new ≡ m)
+        × (length hr.new ≡ m) × (length hi.new ≡ m)
+    }
+{
+    bandpass_hilbert_mask_opt(xr, xi, mask, yr, yi, hr, hi, m, even_n != 0);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bl_complex_envelope_base(
+    re: &[f64],
+    im: &[f64],
+    out: &mut [f64],
+    n: usize,
+)
+    requires { (length re.now ≡ n) × (length im.now ≡ n) × (length out.old ≡ n) }
+    ensures { length out.new ≡ n }
+{
+    complex_envelope_base(re, im, out, n);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bl_complex_envelope_opt(
+    re: &[f64],
+    im: &[f64],
+    out: &mut [f64],
+    n: usize,
+)
+    requires { (length re.now ≡ n) × (length im.now ≡ n) × (length out.old ≡ n) }
+    ensures { length out.new ≡ n }
+{
+    complex_envelope_opt(re, im, out, n);
+}

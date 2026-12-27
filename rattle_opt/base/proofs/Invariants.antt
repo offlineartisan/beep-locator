@@ -1,0 +1,88 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.beep_locator_base.crate.given use
+    bandpass_mask_base-given, complex_envelope_base-given, corr_conj_mul_base-given,
+    hilbert_full_scale_base-given, hilbert_rfft_mask_base-given
+from Rattle.beep_locator_base.specs use
+    bl_cabs64, bl_hilbert_hi, bl_neg_i_im, bl_neg_i_re, clane_f64, conj_cmul64, lane_f64, one64,
+    two64, zero64
+from RattleIeee.Arithmetic use mul
+from RattleIeee.Float use binary64
+from native.List use length
+from std.Bool use true
+from std.Path use ◌≡◌
+
+abbrev pub hilbert_full_scale_base {𝓁} : hilbert_full_scale_base-given {𝓁, _}
+hilbert_full_scale_base = record {
+  hfull = λ now.
+    (now.i ≤ now.n)
+    × (length now.out_r.old ≡ now.n)
+    × (length now.out_i.old ≡ now.n)
+    × (0 < now.i →
+        (clane_f64 now.out_r.old 0 ≡ mul binary64 (lane_f64 now.xr.now 0) one64)
+        × (clane_f64 now.out_i.old 0 ≡ mul binary64 (lane_f64 now.xi.now 0) one64))
+    × ((k : ℕ) → 0 < k → k < now.i → k < (now.n + 1) / 2 →
+        (clane_f64 now.out_r.old k ≡ mul binary64 (lane_f64 now.xr.now k) two64)
+        × (clane_f64 now.out_i.old k ≡ mul binary64 (lane_f64 now.xi.now k) two64))
+    × ((now.n % 2 ≡ 0) → now.n / 2 < now.i →
+        (clane_f64 now.out_r.old (now.n / 2) ≡ mul binary64 (lane_f64 now.xr.now (now.n / 2)) one64)
+        × (clane_f64 now.out_i.old (now.n / 2) ≡ mul binary64 (lane_f64 now.xi.now (now.n / 2)) one64))
+    × ((k : ℕ) → now.n / 2 < k → k < now.i →
+        (clane_f64 now.out_r.old k ≡ mul binary64 (lane_f64 now.xr.now k) zero64)
+        × (clane_f64 now.out_i.old k ≡ mul binary64 (lane_f64 now.xi.now k) zero64));
+  hfull-measure = λ now. now.n - now.i;
+}
+
+abbrev pub hilbert_rfft_mask_base {𝓁} : hilbert_rfft_mask_base-given {𝓁, _}
+hilbert_rfft_mask_base = record {
+  hrfft = λ now.
+    (1 ≤ now.i)
+    × (now.i ≤ bl_hilbert_hi now.m now.even_n)
+    × (length now.hr.old ≡ now.m)
+    × (length now.hi.old ≡ now.m)
+    × (lane_f64 now.hr.old 0 ≡ zero64)
+    × (lane_f64 now.hi.old 0 ≡ zero64)
+    × ((k : ℕ) → 0 < k → k < now.i →
+        (lane_f64 now.hr.old k ≡ bl_neg_i_re (lane_f64 now.xi.now k))
+        × (lane_f64 now.hi.old k ≡ bl_neg_i_im (lane_f64 now.xr.now k)));
+  hrfft-measure = λ now. bl_hilbert_hi now.m now.even_n - now.i;
+}
+
+abbrev pub corr_conj_mul_base {𝓁} : corr_conj_mul_base-given {𝓁, _}
+corr_conj_mul_base = record {
+  corr = λ now.
+    (now.i ≤ now.m)
+    × (length now.sr.old ≡ now.m)
+    × (length now.si.old ≡ now.m)
+    × ((k : ℕ) → k < now.i →
+        (clane_f64 now.sr.old k, clane_f64 now.si.old k)
+        ≡ conj_cmul64
+            (lane_f64 now.xr.now k) (lane_f64 now.xi.now k)
+            (lane_f64 now.tr.now k) (lane_f64 now.ti.now k));
+  corr-measure = λ now. now.m - now.i;
+}
+
+abbrev pub bandpass_mask_base {𝓁} : bandpass_mask_base-given {𝓁, _}
+bandpass_mask_base = record {
+  bp = λ now.
+    (now.i ≤ now.m)
+    × (length now.yr.old ≡ now.m)
+    × (length now.yi.old ≡ now.m)
+    × ((k : ℕ) → k < now.i →
+        (clane_f64 now.yr.old k ≡ mul binary64 (lane_f64 now.xr.now k) (lane_f64 now.mask.now k))
+        × (clane_f64 now.yi.old k ≡ mul binary64 (lane_f64 now.xi.now k) (lane_f64 now.mask.now k)));
+  bp-measure = λ now. now.m - now.i;
+}
+
+abbrev pub complex_envelope_base {𝓁} : complex_envelope_base-given {𝓁, _}
+complex_envelope_base = record {
+  env = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ now.n)
+    × ((k : ℕ) → k < now.i →
+        clane_f64 now.out.old k ≡ bl_cabs64 (lane_f64 now.re.now k) (lane_f64 now.im.now k));
+  env-measure = λ now. now.n - now.i;
+}

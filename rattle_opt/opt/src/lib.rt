@@ -1,0 +1,366 @@
+// SPDX-License-Identifier: Apache-2.0
+#![targets("x86_64-linux")]
+#![total]
+
+//! Proved AVX2-vectorized and fused spectral kernels (`beep_locator_opt`) for
+//! `simonw/beep-locator` (`beep_locator/dsp.py`).
+//!
+//! Every kernel proves exact `0 ULP` IEEE-754 binary64 equivalence to `beep_locator_base`
+//! (`#![total]`, `proved = True`, 0 axioms, 0 `unsafe`), reusing `@rattle_dsp_proofs//dsp_core`:
+//! - `hilbert_neg_i_bin` & `hilbert_rfft_mask_opt`: 4-lane `f64x4` one-sided `-i` Hilbert mask
+//! - `corr_conj_mul_opt`: 4-lane `f64x4` conjugate spectrum multiply (`dsp_core::conj_cmul_f64x4`)
+//! - `corr_fused_hilbert_opt`: single-pass fused conjugate multiply + Hilbert `-i` mask
+//! - `bandpass_hilbert_mask_opt`: single-pass fused real bandpass mask + Hilbert `-i` mask
+//! - `complex_envelope_opt`: 4-lane `f64x4` `sqrt(re^2 + im^2)` envelope
+
+use core::simd::StdFloat;
+use core::simd::prelude::*;
+use dsp_core::{
+    add64, conj_cmul64, conj_cmul_f64x4, load_f64x4, mul64, neg64, sqrt64_total, store_f64x4,
+};
+
+ghost { from RattleIeee.Arithmetic use mul };
+ghost { from RattleIeee.Float use binary64 };
+
+/// Exact `-i` rotation on one complex spectrum bin: `(re, im) * (-i) = (im, -re)`.
+/// Equivalent to `dsp_core::cmul64(re, im, 0.0, -1.0)` for all finite binary64 inputs
+/// (proved in `opt/proofs/Lib.antt` over both `ℚ` and finite IEEE-754 `binary64`).
+#[inline(always)]
+pub fn hilbert_neg_i_bin(re: f64, im: f64) -> (f64, f64)
+    ensures { (result.0 ≡ specs.bl_neg_i_re im) × (result.1 ≡ specs.bl_neg_i_im re) }
+{
+    (im, neg64(re))
+}
+
+/// 4-lane `f64x4` one-sided rfft Hilbert mask, proved 0 ULP identical to `hilbert_rfft_mask_base`.
+#[inline(never)]
+pub fn hilbert_rfft_mask_opt(
+    xr: &[f64],
+    xi: &[f64],
+    hr: &mut [f64],
+    hi: &mut [f64],
+    m: usize,
+    even_n: bool,
+)
+    requires {
+        (length xr.now ≡ m) × (length xi.now ≡ m)
+        × (length hr.old ≡ m) × (length hi.old ≡ m)
+        × (even_n ≡ true → 2 ≤ m)
+    }
+    ensures len { (length hr.new ≡ m) × (length hi.new ≡ m) }
+    ensures dc {
+        0 < m → (specs.lane_f64 hr.new 0 ≡ specs.zero64) × (specs.lane_f64 hi.new 0 ≡ specs.zero64)
+    }
+    ensures interior {
+        (k : ℕ) → 0 < k → k < specs.bl_hilbert_hi m even_n →
+            (specs.lane_f64 hr.new k ≡ specs.bl_neg_i_re (specs.lane_f64 xi.now k))
+            × (specs.lane_f64 hi.new k ≡ specs.bl_neg_i_im (specs.lane_f64 xr.now k))
+    }
+    ensures nyq {
+        even_n ≡ true →
+            (specs.lane_f64 hr.new (m - 1) ≡ specs.zero64)
+            × (specs.lane_f64 hi.new (m - 1) ≡ specs.zero64)
+    }
+{
+    let mut i: usize = 0;
+    'hm_simd: while i + 4 <= m {
+        let rv = load_f64x4(xr, i);
+        let iv = load_f64x4(xi, i);
+        store_f64x4(hr, i, iv);
+        store_f64x4(hi, i, -rv);
+        i += 4;
+    }
+    'hm_tail: while i < m {
+        let (re_h, im_h) = hilbert_neg_i_bin(xr[i], xi[i]);
+        hr[i] = re_h;
+        hi[i] = im_h;
+        i += 1;
+    }
+    if m > 0 {
+        hr[0] = 0.0_f64;
+        hi[0] = 0.0_f64;
+    }
+    if even_n {
+        hr[m - 1] = 0.0_f64;
+        hi[m - 1] = 0.0_f64;
+    }
+}
+
+/// 4-lane `f64x4` conjugate correlation spectrum multiply `S[k] = X[k] * conj(T[k])`,
+/// proved 0 ULP identical to `corr_conj_mul_base` via `dsp_core::conj_cmul_f64x4`.
+#[inline(never)]
+pub fn corr_conj_mul_opt(
+    xr: &[f64],
+    xi: &[f64],
+    tr: &[f64],
+    ti: &[f64],
+    sr: &mut [f64],
+    si: &mut [f64],
+    m: usize,
+)
+    requires {
+        (length xr.now ≡ m) × (length xi.now ≡ m)
+        × (length tr.now ≡ m) × (length ti.now ≡ m)
+        × (length sr.old ≡ m) × (length si.old ≡ m)
+    }
+    ensures len { (length sr.new ≡ m) × (length si.new ≡ m) }
+    ensures vals {
+        (k : ℕ) → k < m →
+            (specs.clane_f64 sr.new k, specs.clane_f64 si.new k)
+            ≡ specs.conj_cmul64
+                (specs.lane_f64 xr.now k) (specs.lane_f64 xi.now k)
+                (specs.lane_f64 tr.now k) (specs.lane_f64 ti.now k)
+    }
+{
+    let mut i: usize = 0;
+    'cm_simd: while i + 4 <= m {
+        let xrv = load_f64x4(xr, i);
+        let xiv = load_f64x4(xi, i);
+        let trv = load_f64x4(tr, i);
+        let tiv = load_f64x4(ti, i);
+        let (srv, siv) = conj_cmul_f64x4(xrv, xiv, trv, tiv);
+        store_f64x4(sr, i, srv);
+        store_f64x4(si, i, siv);
+        i += 4;
+    }
+    'cm_tail: while i < m {
+        let (re, im) = conj_cmul64(xr[i], xi[i], tr[i], ti[i]);
+        sr[i] = re;
+        si[i] = im;
+        i += 1;
+    }
+}
+
+/// Single-pass 4-lane `f64x4` fused conjugate spectrum product + `-i` Hilbert mask,
+/// producing both `(sr, si)` and `(hr, hi)` in one pass; proved 0 ULP identical to
+/// sequential `corr_conj_mul_base` followed by `hilbert_rfft_mask_base`.
+#[inline(never)]
+pub fn corr_fused_hilbert_opt(
+    xr: &[f64],
+    xi: &[f64],
+    tr: &[f64],
+    ti: &[f64],
+    sr: &mut [f64],
+    si: &mut [f64],
+    hr: &mut [f64],
+    hi: &mut [f64],
+    m: usize,
+    even_n: bool,
+)
+    requires {
+        (length xr.now ≡ m) × (length xi.now ≡ m)
+        × (length tr.now ≡ m) × (length ti.now ≡ m)
+        × (length sr.old ≡ m) × (length si.old ≡ m)
+        × (length hr.old ≡ m) × (length hi.old ≡ m)
+        × (even_n ≡ true → 2 ≤ m)
+    }
+    ensures len {
+        (length sr.new ≡ m) × (length si.new ≡ m)
+        × (length hr.new ≡ m) × (length hi.new ≡ m)
+    }
+    ensures corr {
+        (k : ℕ) → k < m →
+            (specs.clane_f64 sr.new k, specs.clane_f64 si.new k)
+            ≡ specs.conj_cmul64
+                (specs.lane_f64 xr.now k) (specs.lane_f64 xi.now k)
+                (specs.lane_f64 tr.now k) (specs.lane_f64 ti.now k)
+    }
+    ensures hilb_dc {
+        0 < m → (specs.clane_f64 hr.new 0 ≡ specs.zero64) × (specs.clane_f64 hi.new 0 ≡ specs.zero64)
+    }
+    ensures hilb_interior {
+        (k : ℕ) → 0 < k → k < specs.bl_hilbert_hi m even_n →
+            (specs.clane_f64 hr.new k
+                ≡ (specs.conj_cmul64
+                    (specs.lane_f64 xr.now k) (specs.lane_f64 xi.now k)
+                    (specs.lane_f64 tr.now k) (specs.lane_f64 ti.now k)).1)
+            × (specs.clane_f64 hi.new k
+                ≡ specs.bl_neg_i_cim (specs.conj_cmul64
+                    (specs.lane_f64 xr.now k) (specs.lane_f64 xi.now k)
+                    (specs.lane_f64 tr.now k) (specs.lane_f64 ti.now k)).0)
+    }
+    ensures hilb_nyq {
+        even_n ≡ true →
+            (specs.clane_f64 hr.new (m - 1) ≡ specs.zero64)
+            × (specs.clane_f64 hi.new (m - 1) ≡ specs.zero64)
+    }
+{
+    let mut i: usize = 0;
+    'cf_simd: while i + 4 <= m {
+        let xrv = load_f64x4(xr, i);
+        let xiv = load_f64x4(xi, i);
+        let trv = load_f64x4(tr, i);
+        let tiv = load_f64x4(ti, i);
+        let (srv, siv) = conj_cmul_f64x4(xrv, xiv, trv, tiv);
+        store_f64x4(sr, i, srv);
+        store_f64x4(si, i, siv);
+        store_f64x4(hr, i, siv);
+        store_f64x4(hi, i, -srv);
+        i += 4;
+    }
+    'cf_tail: while i < m {
+        let (re, im) = conj_cmul64(xr[i], xi[i], tr[i], ti[i]);
+        sr[i] = re;
+        si[i] = im;
+        hr[i] = im;
+        hi[i] = neg64(re);
+        i += 1;
+    }
+    if m > 0 {
+        hr[0] = 0.0_f64;
+        hi[0] = 0.0_f64;
+    }
+    if even_n {
+        hr[m - 1] = 0.0_f64;
+        hi[m - 1] = 0.0_f64;
+    }
+}
+
+/// Single-pass 4-lane `f64x4` fused real bandpass mask + `-i` Hilbert spectrum scaling,
+/// producing both `(yr, yi)` and `(hr, hi)` in one pass; proved 0 ULP identical to
+/// sequential `bandpass_mask_base` followed by `hilbert_rfft_mask_base`.
+#[inline(never)]
+pub fn bandpass_hilbert_mask_opt(
+    xr: &[f64],
+    xi: &[f64],
+    mask: &[f64],
+    yr: &mut [f64],
+    yi: &mut [f64],
+    hr: &mut [f64],
+    hi: &mut [f64],
+    m: usize,
+    even_n: bool,
+)
+    requires {
+        (length xr.now ≡ m) × (length xi.now ≡ m) × (length mask.now ≡ m)
+        × (length yr.old ≡ m) × (length yi.old ≡ m)
+        × (length hr.old ≡ m) × (length hi.old ≡ m)
+        × (even_n ≡ true → 2 ≤ m)
+    }
+    ensures len {
+        (length yr.new ≡ m) × (length yi.new ≡ m)
+        × (length hr.new ≡ m) × (length hi.new ≡ m)
+    }
+    ensures bp {
+        (k : ℕ) → k < m →
+            (specs.clane_f64 yr.new k ≡ mul binary64 (specs.lane_f64 xr.now k) (specs.lane_f64 mask.now k))
+            × (specs.clane_f64 yi.new k ≡ mul binary64 (specs.lane_f64 xi.now k) (specs.lane_f64 mask.now k))
+    }
+    ensures hilb_dc {
+        0 < m → (specs.clane_f64 hr.new 0 ≡ specs.zero64) × (specs.clane_f64 hi.new 0 ≡ specs.zero64)
+    }
+    ensures hilb_interior {
+        (k : ℕ) → 0 < k → k < specs.bl_hilbert_hi m even_n →
+            (specs.clane_f64 hr.new k ≡ mul binary64 (specs.lane_f64 xi.now k) (specs.lane_f64 mask.now k))
+            × (specs.clane_f64 hi.new k
+                ≡ specs.bl_neg_i_cim (mul binary64 (specs.lane_f64 xr.now k) (specs.lane_f64 mask.now k)))
+    }
+    ensures hilb_nyq {
+        even_n ≡ true →
+            (specs.clane_f64 hr.new (m - 1) ≡ specs.zero64)
+            × (specs.clane_f64 hi.new (m - 1) ≡ specs.zero64)
+    }
+{
+    let mut i: usize = 0;
+    'bp_simd: while i + 4 <= m {
+        let xrv = load_f64x4(xr, i);
+        let xiv = load_f64x4(xi, i);
+        let mv = load_f64x4(mask, i);
+        let yrv = xrv * mv;
+        let yiv = xiv * mv;
+        store_f64x4(yr, i, yrv);
+        store_f64x4(yi, i, yiv);
+        store_f64x4(hr, i, yiv);
+        store_f64x4(hi, i, -yrv);
+        i += 4;
+    }
+    'bp_tail: while i < m {
+        let w = mask[i];
+        let re = mul64(xr[i], w);
+        let im = mul64(xi[i], w);
+        yr[i] = re;
+        yi[i] = im;
+        hr[i] = im;
+        hi[i] = neg64(re);
+        i += 1;
+    }
+    if m > 0 {
+        hr[0] = 0.0_f64;
+        hi[0] = 0.0_f64;
+    }
+    if even_n {
+        hr[m - 1] = 0.0_f64;
+        hi[m - 1] = 0.0_f64;
+    }
+}
+
+/// 4-lane `f64x4` complex envelope `sqrt(re^2 + im^2)`,
+/// proved 0 ULP identical to `complex_envelope_base`.
+#[inline(never)]
+pub fn complex_envelope_opt(
+    re: &[f64],
+    im: &[f64],
+    out: &mut [f64],
+    n: usize,
+)
+    requires { (length re.now ≡ n) × (length im.now ≡ n) × (length out.old ≡ n) }
+    ensures len { length out.new ≡ n }
+    ensures vals {
+        (k : ℕ) → k < n →
+            specs.clane_f64 out.new k ≡ specs.bl_cabs64 (specs.lane_f64 re.now k) (specs.lane_f64 im.now k)
+    }
+{
+    let mut i: usize = 0;
+    'env_simd: while i + 4 <= n {
+        let rv = load_f64x4(re, i);
+        let iv = load_f64x4(im, i);
+        let sq = rv * rv + iv * iv;
+        store_f64x4(out, i, sq.sqrt());
+        i += 4;
+    }
+    'env_tail: while i < n {
+        let r = re[i];
+        let imv = im[i];
+        out[i] = sqrt64_total(add64(mul64(r, r), mul64(imv, imv)));
+        i += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_opt_kernels_smoke() {
+        let xr: [f64; 6] = [1.0, 2.0, -3.0, 4.0, 0.5, -1.5];
+        let xi: [f64; 6] = [0.0, 5.0, 6.0, -7.0, 2.5, 0.0];
+        let tr: [f64; 6] = [1.0, 0.5, -1.0, 2.0, 0.25, 3.0];
+        let ti: [f64; 6] = [0.0, -0.5, 0.25, 1.0, -0.75, 0.0];
+        let mask: [f64; 6] = [0.0, 0.5, 1.0, 1.0, 0.5, 0.0];
+
+        let mut hr: [f64; 6] = [0.0; 6];
+        let mut hi: [f64; 6] = [0.0; 6];
+        super::hilbert_rfft_mask_opt(&xr, &xi, &mut hr, &mut hi, 6, true);
+
+        let mut sr: [f64; 6] = [0.0; 6];
+        let mut si: [f64; 6] = [0.0; 6];
+        super::corr_conj_mul_opt(&xr, &xi, &tr, &ti, &mut sr, &mut si, 6);
+
+        let mut sr2: [f64; 6] = [0.0; 6];
+        let mut si2: [f64; 6] = [0.0; 6];
+        let mut hr2: [f64; 6] = [0.0; 6];
+        let mut hi2: [f64; 6] = [0.0; 6];
+        super::corr_fused_hilbert_opt(
+            &xr, &xi, &tr, &ti, &mut sr2, &mut si2, &mut hr2, &mut hi2, 6, true,
+        );
+
+        let mut yr: [f64; 6] = [0.0; 6];
+        let mut yi: [f64; 6] = [0.0; 6];
+        let mut hr3: [f64; 6] = [0.0; 6];
+        let mut hi3: [f64; 6] = [0.0; 6];
+        super::bandpass_hilbert_mask_opt(
+            &xr, &xi, &mask, &mut yr, &mut yi, &mut hr3, &mut hi3, 6, true,
+        );
+
+        let mut env: [f64; 6] = [0.0; 6];
+        super::complex_envelope_opt(&xr, &xi, &mut env, 6);
+    }
+}

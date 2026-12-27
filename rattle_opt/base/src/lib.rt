@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: Apache-2.0
+#![targets("x86_64-linux")]
+#![total]
+
+//! Proved scalar reference kernels (`beep_locator_base`) for `simonw/beep-locator`
+//! (`beep_locator/dsp.py`: `analytic_envelope`, `correlate_valid`, `bandpass`).
+//!
+//! All functions are `#![total]` with `proved = True`, 0 axioms, 0 `unsafe`,
+//! and exact IEEE-754 binary64 Regime B specifications reusing `@rattle_dsp_proofs//dsp_core`.
+
+use dsp_core::{add64, conj_cmul64, mul64, neg64, sqrt64_total};
+
+ghost { from RattleIeee.Arithmetic use mul };
+ghost { from RattleIeee.Float use binary64, canonicalize, neg };
+
+/// Reference full-spectrum Hilbert multiplier matching `dsp.py:107-114`:
+///   h[0] = 1, h[1..half] = 2, h[n/2] = 1 (when n even), h[..] = 0.
+pub fn hilbert_full_scale_base(
+    xr: &[f64],
+    xi: &[f64],
+    out_r: &mut [f64],
+    out_i: &mut [f64],
+    n: usize,
+)
+    requires {
+        (length xr.now ≡ n) × (length xi.now ≡ n)
+        × (length out_r.old ≡ n) × (length out_i.old ≡ n)
+    }
+    ensures len { (length out_r.new ≡ n) × (length out_i.new ≡ n) }
+    ensures dc {
+        0 < n →
+            (specs.clane_f64 out_r.new 0 ≡ mul binary64 (specs.lane_f64 xr.now 0) specs.one64)
+            × (specs.clane_f64 out_i.new 0 ≡ mul binary64 (specs.lane_f64 xi.now 0) specs.one64)
+    }
+    ensures pos_bins {
+        (k : ℕ) → 0 < k → k < (n + 1) / 2 →
+            (specs.clane_f64 out_r.new k ≡ mul binary64 (specs.lane_f64 xr.now k) specs.two64)
+            × (specs.clane_f64 out_i.new k ≡ mul binary64 (specs.lane_f64 xi.now k) specs.two64)
+    }
+    ensures nyq {
+        (0 < n) → (n % 2 ≡ 0) →
+            (specs.clane_f64 out_r.new (n / 2) ≡ mul binary64 (specs.lane_f64 xr.now (n / 2)) specs.one64)
+            × (specs.clane_f64 out_i.new (n / 2) ≡ mul binary64 (specs.lane_f64 xi.now (n / 2)) specs.one64)
+    }
+    ensures neg_bins {
+        (k : ℕ) → n / 2 < k → k < n →
+            (specs.clane_f64 out_r.new k ≡ mul binary64 (specs.lane_f64 xr.now k) specs.zero64)
+            × (specs.clane_f64 out_i.new k ≡ mul binary64 (specs.lane_f64 xi.now k) specs.zero64)
+    }
+{
+    if n == 0 {
+        return;
+    }
+    let half = n / 2;
+    let even = n % 2 == 0;
+    let pos_end = (n + 1) / 2;
+    let mut i: usize = 0;
+    'hfull: while i < n {
+        let w = if i == 0 {
+            1.0_f64
+        } else if i < pos_end {
+            2.0_f64
+        } else if even && i == half {
+            1.0_f64
+        } else {
+            0.0_f64
+        };
+        out_r[i] = mul64(xr[i], w);
+        out_i[i] = mul64(xi[i], w);
+        i += 1;
+    }
+}
+
+/// Reference one-sided rfft Hilbert multiplier:
+/// zeroes DC (k = 0) and Nyquist (k = m - 1 when even_n), rotates interior bins by -i.
+pub fn hilbert_rfft_mask_base(
+    xr: &[f64],
+    xi: &[f64],
+    hr: &mut [f64],
+    hi: &mut [f64],
+    m: usize,
+    even_n: bool,
+)
+    requires {
+        (length xr.now ≡ m) × (length xi.now ≡ m)
+        × (length hr.old ≡ m) × (length hi.old ≡ m)
+        × (even_n ≡ true → 2 ≤ m)
+    }
+    ensures len { (length hr.new ≡ m) × (length hi.new ≡ m) }
+    ensures dc {
+        0 < m → (specs.lane_f64 hr.new 0 ≡ specs.zero64) × (specs.lane_f64 hi.new 0 ≡ specs.zero64)
+    }
+    ensures interior {
+        (k : ℕ) → 0 < k → k < specs.bl_hilbert_hi m even_n →
+            (specs.lane_f64 hr.new k ≡ specs.bl_neg_i_re (specs.lane_f64 xi.now k))
+            × (specs.lane_f64 hi.new k ≡ specs.bl_neg_i_im (specs.lane_f64 xr.now k))
+    }
+    ensures nyq {
+        even_n ≡ true →
+            (specs.lane_f64 hr.new (m - 1) ≡ specs.zero64)
+            × (specs.lane_f64 hi.new (m - 1) ≡ specs.zero64)
+    }
+{
+    if m == 0 {
+        return;
+    }
+    hr[0] = 0.0_f64;
+    hi[0] = 0.0_f64;
+    let end = if even_n { m - 1 } else { m };
+    let mut i: usize = 1;
+    'hrfft: while i < end {
+        hr[i] = xi[i];
+        hi[i] = neg64(xr[i]);
+        i += 1;
+    }
+    if even_n {
+        hr[m - 1] = 0.0_f64;
+        hi[m - 1] = 0.0_f64;
+    }
+}
+
+/// Reference conjugate spectrum multiply `S[k] = X[k] * conj(T[k])` for `correlate_valid`.
+/// Reuses `dsp_core::conj_cmul64` directly.
+pub fn corr_conj_mul_base(
+    xr: &[f64],
+    xi: &[f64],
+    tr: &[f64],
+    ti: &[f64],
+    sr: &mut [f64],
+    si: &mut [f64],
+    m: usize,
+)
+    requires {
+        (length xr.now ≡ m) × (length xi.now ≡ m)
+        × (length tr.now ≡ m) × (length ti.now ≡ m)
+        × (length sr.old ≡ m) × (length si.old ≡ m)
+    }
+    ensures len { (length sr.new ≡ m) × (length si.new ≡ m) }
+    ensures vals {
+        (k : ℕ) → k < m →
+            (specs.clane_f64 sr.new k, specs.clane_f64 si.new k)
+            ≡ specs.conj_cmul64
+                (specs.lane_f64 xr.now k) (specs.lane_f64 xi.now k)
+                (specs.lane_f64 tr.now k) (specs.lane_f64 ti.now k)
+    }
+{
+    let mut i: usize = 0;
+    'corr: while i < m {
+        let (re, im) = conj_cmul64(xr[i], xi[i], tr[i], ti[i]);
+        sr[i] = re;
+        si[i] = im;
+        i += 1;
+    }
+}
+
+/// Reference real bandpass spectrum scaling `Y[k] = X[k] * mask[k]`.
+pub fn bandpass_mask_base(
+    xr: &[f64],
+    xi: &[f64],
+    mask: &[f64],
+    yr: &mut [f64],
+    yi: &mut [f64],
+    m: usize,
+)
+    requires {
+        (length xr.now ≡ m) × (length xi.now ≡ m) × (length mask.now ≡ m)
+        × (length yr.old ≡ m) × (length yi.old ≡ m)
+    }
+    ensures len { (length yr.new ≡ m) × (length yi.new ≡ m) }
+    ensures vals {
+        (k : ℕ) → k < m →
+            (specs.clane_f64 yr.new k ≡ mul binary64 (specs.lane_f64 xr.now k) (specs.lane_f64 mask.now k))
+            × (specs.clane_f64 yi.new k ≡ mul binary64 (specs.lane_f64 xi.now k) (specs.lane_f64 mask.now k))
+    }
+{
+    let mut i: usize = 0;
+    'bp: while i < m {
+        let w = mask[i];
+        yr[i] = mul64(xr[i], w);
+        yi[i] = mul64(xi[i], w);
+        i += 1;
+    }
+}
+
+/// Reference complex envelope `out[k] = sqrt(re[k]^2 + im[k]^2)`.
+pub fn complex_envelope_base(
+    re: &[f64],
+    im: &[f64],
+    out: &mut [f64],
+    n: usize,
+)
+    requires { (length re.now ≡ n) × (length im.now ≡ n) × (length out.old ≡ n) }
+    ensures len { length out.new ≡ n }
+    ensures vals {
+        (k : ℕ) → k < n →
+            specs.clane_f64 out.new k ≡ specs.bl_cabs64 (specs.lane_f64 re.now k) (specs.lane_f64 im.now k)
+    }
+{
+    let mut i: usize = 0;
+    'env: while i < n {
+        let r = re[i];
+        let imv = im[i];
+        out[i] = sqrt64_total(add64(mul64(r, r), mul64(imv, imv)));
+        i += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_base_kernels_smoke() {
+        let xr: [f64; 4] = [1.0, 2.0, -3.0, 4.0];
+        let xi: [f64; 4] = [0.0, 5.0, 6.0, 0.0];
+        let mut hr: [f64; 4] = [0.0; 4];
+        let mut hi: [f64; 4] = [0.0; 4];
+        super::hilbert_rfft_mask_base(&xr, &xi, &mut hr, &mut hi, 4, true);
+
+        let tr: [f64; 4] = [1.0, 0.5, -1.0, 2.0];
+        let ti: [f64; 4] = [0.0, -0.5, 0.25, 0.0];
+        let mut sr: [f64; 4] = [0.0; 4];
+        let mut si: [f64; 4] = [0.0; 4];
+        super::corr_conj_mul_base(&xr, &xi, &tr, &ti, &mut sr, &mut si, 4);
+
+        let mask: [f64; 4] = [0.0, 1.0, 0.5, 0.0];
+        let mut yr: [f64; 4] = [0.0; 4];
+        let mut yi: [f64; 4] = [0.0; 4];
+        super::bandpass_mask_base(&xr, &xi, &mask, &mut yr, &mut yi, 4);
+
+        let re: [f64; 4] = [3.0, 0.0, 5.0, 8.0];
+        let im: [f64; 4] = [4.0, 0.0, 12.0, 15.0];
+        let mut env: [f64; 4] = [0.0; 4];
+        super::complex_envelope_base(&re, &im, &mut env, 4);
+
+        let mut fr: [f64; 4] = [0.0; 4];
+        let mut fi: [f64; 4] = [0.0; 4];
+        super::hilbert_full_scale_base(&xr, &xi, &mut fr, &mut fi, 4);
+    }
+}
