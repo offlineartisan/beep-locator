@@ -1,19 +1,17 @@
 #!/usr/bin/env python3
 """Two-reference parity audit and pinned CPU-0 benchmark comparing unmodified
-upstream/main beep_locator/dsp.py against the current working-tree beep_locator/dsp.py.
+upstream/main beep_locator/dsp.py against a candidate git ref or working tree.
 
 Run pinned:
-  taskset -c 0 uv run python rattle_opt/bench/bench_backport.py --rounds 25
+  taskset -c 0 uv run python rattle_opt/bench/bench_backport.py --cand-ref opt/dsp-rfft-envelope-cache --rounds 25
 """
 
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import pathlib
 import subprocess
 import sys
-import tempfile
 import time
 import types
 
@@ -23,16 +21,17 @@ REPO_DIR = pathlib.Path(__file__).resolve().parents[2]
 if str(REPO_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_DIR))
 
-from beep_locator import analysis, dsp as cand_dsp
+from beep_locator import analysis, dsp as worktree_dsp
 from beep_locator.sim import Room, SimDevice
 
 
-def load_upstream_dsp(ref: str = "upstream/main") -> types.ModuleType:
+def load_dsp_from_ref(ref: str, mod_name: str) -> types.ModuleType:
     src = subprocess.check_output(
         ["git", "-C", str(REPO_DIR), "show", f"{ref}:beep_locator/dsp.py"],
         text=True,
     )
-    mod = types.ModuleType("upstream_dsp")
+    mod = types.ModuleType(mod_name)
+    sys.modules[mod_name] = mod
     exec(compile(src, f"{ref}:beep_locator/dsp.py", "exec"), mod.__dict__)
     return mod
 
@@ -62,7 +61,7 @@ def coarse(room, k, true_time, rng, err=0.08):
     return float(d.frame_at(true_time + rng.uniform(-err, err)))
 
 
-def build_calibration_inputs(seed: int, start: float = 10.0, gap: float = 1.0):
+def build_calibration_inputs(cand_dsp, seed: int, start: float = 10.0, gap: float = 1.0):
     rng = np.random.default_rng(seed)
     room = make_room(seed=seed)
     ids = [f"d{i}" for i in range(len(room.devices))]
@@ -93,7 +92,7 @@ def run_cal_with_dsp(dsp_mod, recs, emitters):
         analysis.dsp = prev
 
 
-def two_reference_audit(up_dsp: types.ModuleType) -> None:
+def two_reference_audit(up_dsp, cand_dsp) -> None:
     print("=== Two-Reference Compatibility & Accuracy Audit ===")
     rng = np.random.default_rng(20261227)
 
@@ -109,7 +108,8 @@ def two_reference_audit(up_dsp: types.ModuleType) -> None:
             worst_env_even = max(worst_env_even, d)
         else:
             worst_env_odd = max(worst_env_odd, d)
-    # Independent analytical reference: A * cos(2*pi*k*t/N + phi) has exact envelope A
+    assert worst_env_even < 1e-13 and worst_env_odd == 0.0
+
     N_cos = 48000
     t_cos = np.arange(N_cos, dtype=np.float64)
     A = 2.75
@@ -126,6 +126,7 @@ def two_reference_audit(up_dsp: types.ModuleType) -> None:
     c_ca = cand_dsp.correlate_valid(x_s, t_s)
     c_ind = np.correlate(x_s, t_s, mode="valid")
     diff_bits = int(np.count_nonzero(c_up.view(np.uint64) != c_ca.view(np.uint64)))
+    assert diff_bits == 0
     print(f"  correlate_valid compat: diff_bits={diff_bits}, max_diff={np.max(np.abs(c_up - c_ca)):.3e}")
     print(f"  correlate_valid indep (np.correlate): up_err={np.max(np.abs(c_up - c_ind)):.3e}, cand_err={np.max(np.abs(c_ca - c_ind)):.3e}")
 
@@ -139,6 +140,8 @@ def two_reference_audit(up_dsp: types.ModuleType) -> None:
     d_ca_full = cand_dsp.detect_chirp(x2s, ch, sr=sr)
     d_up_win = up_dsp.detect_chirp(x2s, ch, lo=10000, hi=58000, sr=sr)
     d_ca_win = cand_dsp.detect_chirp(x2s, ch, lo=10000, hi=58000, sr=sr)
+    assert abs(d_up_full.index - d_ca_full.index) < 1e-4
+    assert abs(d_up_win.index - d_ca_win.index) < 1e-4
     print(
         f"  detect_chirp full (L={len(x2s)-len(ch)+1}): compat_idx_diff={abs(d_up_full.index - d_ca_full.index):.3e} frames | "
         f"indep err vs {offset}: up={abs(d_up_full.index - offset):.3e}, cand={abs(d_ca_full.index - offset):.3e}"
@@ -156,6 +159,8 @@ def two_reference_audit(up_dsp: types.ModuleType) -> None:
     o_ca_t = cand_dsp.detect_onset(xb, sr, f_center=3150.0, bandwidth=1500.0, smooth=0.001, above_floor_db=10.0)
     o_up_b = up_dsp.detect_onset(xb, sr, f_center=None)
     o_ca_b = cand_dsp.detect_onset(xb, sr, f_center=None)
+    assert abs(o_up_t.index - o_ca_t.index) < 1e-10
+    assert abs(o_up_b.index - o_ca_b.index) < 1e-10
     print(f"  detect_onset tonal compat: idx_diff={abs(o_up_t.index - o_ca_t.index):.3e} frames, peak_diff={abs(o_up_t.peak - o_ca_t.peak):.3e}")
     print(f"  detect_onset broad compat: idx_diff={abs(o_up_b.index - o_ca_b.index):.3e} frames, peak_diff={abs(o_up_b.peak - o_ca_b.peak):.3e}")
 
@@ -168,7 +173,7 @@ def two_reference_audit(up_dsp: types.ModuleType) -> None:
     farther = 0
     total_pairs = 0
     for seed in range(10):
-        recs, emitters, T = build_calibration_inputs(seed)
+        recs, emitters, T = build_calibration_inputs(cand_dsp, seed)
         ru = run_cal_with_dsp(up_dsp, recs, emitters)
         rc = run_cal_with_dsp(cand_dsp, recs, emitters)
         Au = np.array([[np.nan if v is None else v for v in row] for row in ru["arrivals"]])
@@ -185,6 +190,7 @@ def two_reference_audit(up_dsp: types.ModuleType) -> None:
         closer += int(np.sum(ec < eu))
         farther += int(np.sum(ec > eu))
         total_pairs += len(eu)
+    assert max_arr_diff < 1e-4 and max_dist_diff < 1e-6
     print(
         f"  analyse_calibration (10 seeds, {total_pairs} pairs): compat max_arr_diff={max_arr_diff:.3e} frames, "
         f"max_dist_diff={max_dist_diff:.3e} m"
@@ -195,15 +201,23 @@ def two_reference_audit(up_dsp: types.ModuleType) -> None:
     )
 
 
-def bench_pair(name: str, fn_up, fn_ca, rounds: int, warmup: int = 3) -> None:
+def bench_pair(name: str, fn_up, fn_ca, rounds: int, warmup: int = 3, before_each=None) -> None:
     for _ in range(warmup):
+        if before_each:
+            before_each()
         fn_up()
+        if before_each:
+            before_each()
         fn_ca()
     tu, tc = [], []
     for _ in range(rounds):
+        if before_each:
+            before_each()
         t0 = time.thread_time()
         fn_up()
         tu.append((time.thread_time() - t0) * 1e3)
+        if before_each:
+            before_each()
         t0 = time.thread_time()
         fn_ca()
         tc.append((time.thread_time() - t0) * 1e3)
@@ -213,12 +227,12 @@ def bench_pair(name: str, fn_up, fn_ca, rounds: int, warmup: int = 3) -> None:
     qu1, qu3 = tu[len(tu) // 4], tu[(3 * len(tu)) // 4]
     qc1, qc3 = tc[len(tc) // 4], tc[(3 * len(tc)) // 4]
     print(
-        f"  {name:34s} | up={mu:7.3f}ms [{qu1:6.3f},{qu3:6.3f}] | "
+        f"  {name:36s} | up={mu:7.3f}ms [{qu1:6.3f},{qu3:6.3f}] | "
         f"opt={mc:7.3f}ms [{qc1:6.3f},{qc3:6.3f}] | speedup={mu / mc:5.2f}x"
     )
 
 
-def run_benchmarks(up_dsp: types.ModuleType, rounds: int) -> None:
+def run_benchmarks(up_dsp, cand_dsp, rounds: int) -> None:
     print(f"\n=== Pinned CPU-0 Benchmarks (interleaved thread_time, {rounds} rounds, median & IQR) ===")
     rng = np.random.default_rng(12345)
 
@@ -239,6 +253,15 @@ def run_benchmarks(up_dsp: types.ModuleType, rounds: int) -> None:
         lambda: [up_dsp.correlate_valid(r, ch) for r in recs_5],
         lambda: [cand_dsp.correlate_valid(r, ch) for r in recs_5],
         rounds,
+    )
+
+    ts_unique = [rng.normal(0.0, 0.5, len(ch)) for _ in range(5)]
+    bench_pair(
+        "correlate_valid (5x cache-miss 1s)",
+        lambda: [up_dsp.correlate_valid(recs_5[0], t) for t in ts_unique],
+        lambda: [cand_dsp.correlate_valid(recs_5[0], t) for t in ts_unique],
+        rounds,
+        before_each=lambda: cand_dsp._TEMPLATE_RFFT_CACHE.clear(),
     )
 
     x2s = rng.normal(0.0, 0.01, int(2 * sr))
@@ -266,7 +289,16 @@ def run_benchmarks(up_dsp: types.ModuleType, rounds: int) -> None:
         rounds,
     )
 
-    recs_cal, emitters_cal, _ = build_calibration_inputs(seed=3)
+    xb_odd = rng.normal(0.0, 0.002, int(2 * sr) + 1)
+    xb_odd[36000 : 36000 + len(beep)] += 0.5 * beep
+    bench_pair(
+        "detect_onset (2s+1 odd 96001)",
+        lambda: up_dsp.detect_onset(xb_odd, sr, f_center=3150.0, bandwidth=1500.0, smooth=0.001, above_floor_db=10.0),
+        lambda: cand_dsp.detect_onset(xb_odd, sr, f_center=3150.0, bandwidth=1500.0, smooth=0.001, above_floor_db=10.0),
+        rounds,
+    )
+
+    recs_cal, emitters_cal, _ = build_calibration_inputs(cand_dsp, seed=3)
     bench_pair(
         "analyse_calibration (5-dev e2e)",
         lambda: run_cal_with_dsp(up_dsp, recs_cal, emitters_cal),
@@ -279,10 +311,14 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--rounds", type=int, default=25)
     ap.add_argument("--ref", default="upstream/main")
+    ap.add_argument("--cand-ref", default=None, help="Optional git ref for candidate dsp.py (default: worktree)")
+    ap.add_argument("--audit-only", action="store_true")
     args = ap.parse_args()
-    up_dsp = load_upstream_dsp(args.ref)
-    two_reference_audit(up_dsp)
-    run_benchmarks(up_dsp, args.rounds)
+    up_dsp = load_dsp_from_ref(args.ref, "upstream_dsp")
+    cand_dsp = load_dsp_from_ref(args.cand_ref, "cand_dsp") if args.cand_ref else worktree_dsp
+    two_reference_audit(up_dsp, cand_dsp)
+    if not args.audit_only:
+        run_benchmarks(up_dsp, cand_dsp, args.rounds)
 
 
 if __name__ == "__main__":

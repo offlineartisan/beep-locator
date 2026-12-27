@@ -59,7 +59,7 @@
     - All proved Rattle spectrum kernels (`hilbert_rfft_mask_opt`, `corr_conj_mul_opt`, `corr_fused_hilbert_opt`, `bandpass_hilbert_mask_opt`): bit-exact IEEE-754 binary64 (`0 ULP`) equivalence to their `beep_locator_base` reference specs!
     - `analytic_envelope` on odd `n`: bit-exact `0.0` diff (retains unmodified `fft`/`ifft` path so prime odd lengths have zero regression).
   - **Regime C (algebraic equivalence + tight error bound):**
-    - `analytic_envelope` on even `n`: algebraic identity `Im(IFFT(H * FFT(x))) = IRFFT((-i * X_interior))` with `X[0] = X[n/2] = 0`, `|z| = hypot(x, hilb)`; floating-point rounding difference vs full complex `fft`/`ifft` is `<= 5e-15` across `n = 2..240000` (and `0.0` on `n = 0, 1, 2, 4`).
+    - `analytic_envelope` on even `n`: algebraic identity `Im(IFFT(H * FFT(x))) = IRFFT((-i * X_interior))` with `X[0] = X[n/2] = 0`, `|z| = abs(x + 1j * hilb)` via NumPy's SIMD-vectorized overflow/underflow-safe `complex128` `abs` ufunc (`_complex_abs`, avoiding scalar `libm hypot` bottleneck); floating-point rounding difference vs full complex `fft`/`ifft` is `<= 3.6e-15` across `n = 2..240000` (and `0.0` on `n = 0, 1, 2, 4`).
     - `_bandpass_envelope` (used by `detect_onset`): exact mathematical identity reusing `Y = X * mask` for both `y = irfft(Y, n)` and `hilb = irfft(Y_h, n)`; difference vs `analytic_envelope(bandpass(x, ...))` is `<= 2e-15` for both even and odd `n`.
     - `_analytic_correlate_valid` (used by `detect_chirp`): computes `S = rfft(seg, n) * conj(rfft(t, n))` once at power-of-2 `n = _next_pow2(len(seg) + len(t))` and applies the one-sided Hilbert multiplier `-i` directly in the zero-padded power-of-2 spectrum before slicing `[:L]`. Eliminates circular wrap-around of the length-`L` Hilbert transform and avoids prime-`L` Bluestein cliffs; matches upstream `detect_chirp` arrivals within `< 1e-6` frames and pairwise distances within `< 1e-8` m across 20 simulated room calibration seeds while matching ground-truth room geometry identically (`<= 0.04537` m worst error across 20 seeds).
 - **Two references:**
@@ -69,7 +69,7 @@
 ## 6. Memory & Stack Budget
 
 - Python/NumPy host (no C stack-frame constraint); memory budget is dominated by temporary NumPy buffers and module caches:
-  - `analytic_envelope` (even `n`): reduces peak temporary allocation by ~50% (replaces three `complex128[n]` buffers `X`, `X*h`, `ifft(X*h)` with one `complex128[n/2+1]` + one `float64[n]` `hilb`).
+  - `analytic_envelope` (even `n`): cuts peak temporary allocation by >50% (`~56n` B -> `~24n` B: replaces three live `complex128[n]` arrays `X`, `X*h`, `ifft(X*h)` plus `float64[n]` `h` with half-size `rfft` spectrum `complex128[n/2+1]` freed before `hilb` + `z`).
   - `_TEMPLATE_RFFT_CACHE`: bounded FIFO/LRU eviction at `<= 32` entries and skips caching whenever `len(t) > 262144` (worst-case spectrum size for `n = 524288` is `~4 MiB`; typical chirp `len(t) = 3840`, `n = 65536` or `131072` is `0.5–1.0 MiB` per entry, `<= 4` entries active in calibration).
   - Rattle `.so` kernels (`rattle_opt/`): zero heap allocation, flat-stack streaming loops over caller-supplied slices, `0` `ud2` traps.
 

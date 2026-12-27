@@ -7,8 +7,9 @@ Verifies:
    - libbeep_locator_rattle.so vs Python/NumPy spectral transforms
      (hilbert_rfft_mask, corr_conj_mul, corr_fused_hilbert, bandpass_hilbert_mask, complex_envelope)
 2. End-to-end envelope parity (< 1e-14) composing NumPy rfft/irfft with Rattle FFI kernels
-   against beep_locator.dsp.analytic_envelope and bandpass + analytic_envelope.
-3. Optional pinned microbenchmark mode (--bench) comparing Rattle FFI base vs opt vs NumPy.
+   against beep_locator.dsp.analytic_envelope and bandpass + analytic_envelope
+   (supporting both working-tree dsp.py and a git ref such as opt/dsp-rfft-envelope-cache).
+3. Optional pinned microbenchmark mode (--bench) comparing Rattle FFI base vs opt.
 """
 
 from __future__ import annotations
@@ -16,8 +17,10 @@ from __future__ import annotations
 import argparse
 import ctypes
 import pathlib
+import subprocess
 import sys
 import time
+import types
 
 import numpy as np
 
@@ -25,7 +28,7 @@ REPO_DIR = pathlib.Path(__file__).resolve().parents[2]
 if str(REPO_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_DIR))
 
-from beep_locator import dsp
+from beep_locator import dsp as worktree_dsp
 
 C_DBL_P = ctypes.POINTER(ctypes.c_double)
 
@@ -34,10 +37,21 @@ def _ptr(a: np.ndarray) -> C_DBL_P:
     return a.ctypes.data_as(C_DBL_P)
 
 
+def load_dsp_from_ref(ref: str) -> types.ModuleType:
+    src = subprocess.check_output(
+        ["git", "-C", str(REPO_DIR), "show", f"{ref}:beep_locator/dsp.py"],
+        text=True,
+    )
+    mod_name = f"dsp_ref_{ref.replace('/', '_').replace('-', '_')}"
+    mod = types.ModuleType(mod_name)
+    sys.modules[mod_name] = mod
+    exec(compile(src, f"{ref}:beep_locator/dsp.py", "exec"), mod.__dict__)
+    return mod
+
+
 def load_lib(so_path: pathlib.Path) -> ctypes.CDLL:
     lib = ctypes.CDLL(str(so_path))
 
-    # bl_hilbert_full_scale_base(xr, xr_len, xi, xi_len, out_r, out_r_len, out_i, out_i_len, n)
     lib.bl_hilbert_full_scale_base.argtypes = [
         C_DBL_P, ctypes.c_size_t,
         C_DBL_P, ctypes.c_size_t,
@@ -128,7 +142,7 @@ def assert_bit_exact(name: str, a: np.ndarray, b: np.ndarray) -> None:
         raise AssertionError(f"{name}: {diff} differing bit patterns (max_abs={max_abs:.3e})")
 
 
-def run_parity(lib: ctypes.CDLL) -> None:
+def run_parity(lib: ctypes.CDLL, dsp_mod, label: str) -> None:
     rng = np.random.default_rng(20261227)
 
     # 1. Spectral transform bit-exact (0 ULP) checks across even/odd & SIMD tail lengths
@@ -209,7 +223,7 @@ def run_parity(lib: ctypes.CDLL) -> None:
         assert_bit_exact(f"complex_envelope base vs opt n={n}", env_b, env_o)
         assert_bit_exact(f"complex_envelope vs numpy n={n}", env_o, np.sqrt(xr * xr + xi * xi))
 
-    print("PASS [1/3] All 5 Rattle kernel families: 0 ULP (0 differing bits) base vs opt vs NumPy across 14 lengths")
+    print(f"PASS [1/3] ({label}) All 5 Rattle kernel families: 0 ULP (0 differing bits) base vs opt vs NumPy across 14 lengths")
 
     # 2. Full-spectrum Hilbert scale reference vs dsp.analytic_envelope + Rattle FFI composition
     worst_env = 0.0
@@ -217,7 +231,7 @@ def run_parity(lib: ctypes.CDLL) -> None:
     sr = 48000.0
     for n in [2, 4, 16, 17, 44100, 48000, 96000]:
         x = np.ascontiguousarray(rng.standard_normal(n), dtype=np.float64)
-        ref_env = dsp.analytic_envelope(x)
+        ref_env = dsp_mod.analytic_envelope(x)
 
         # Full-spectrum Rattle base kernel
         Xf = np.fft.fft(x)
@@ -246,7 +260,7 @@ def run_parity(lib: ctypes.CDLL) -> None:
         worst_env = max(worst_env, d_opt)
         assert d_opt < 1e-14, f"hilbert_rfft_mask_opt n={n}: diff={d_opt}"
 
-        # Fused bandpass + Hilbert opt kernel vs analytic_envelope(bandpass(x, ...))
+        # Fused bandpass + Hilbert opt kernel vs _bandpass_envelope / analytic_envelope(bandpass(...))
         if n >= 16:
             f = np.fft.rfftfreq(n, 1.0 / sr)
             f_lo, f_hi, edge = 2400.0, 3900.0, 150.0
@@ -267,18 +281,24 @@ def run_parity(lib: ctypes.CDLL) -> None:
             h_t = np.ascontiguousarray(np.fft.irfft(bhr + 1j * bhi, n))
             env_bp_rattle = np.empty(n)
             lib.bl_complex_envelope_opt(_ptr(y_t), n, _ptr(h_t), n, _ptr(env_bp_rattle), n, n)
-            ref_bp = dsp.analytic_envelope(dsp.bandpass(x, sr, f_lo, f_hi, edge))
+            if hasattr(dsp_mod, "_bandpass_envelope"):
+                ref_bp = dsp_mod._bandpass_envelope(x, sr, f_lo, f_hi, edge)
+            else:
+                ref_bp = dsp_mod.analytic_envelope(dsp_mod.bandpass(x, sr, f_lo, f_hi, edge))
             d_bp = float(np.max(np.abs(env_bp_rattle - ref_bp)))
             worst_bp = max(worst_bp, d_bp)
             assert d_bp < 1e-14, f"bandpass_hilbert_mask_opt n={n}: diff={d_bp}"
 
-    print(f"PASS [2/3] End-to-end Rattle FFI vs beep_locator.dsp: analytic_envelope max_diff={worst_env:.3e}, bandpass_envelope max_diff={worst_bp:.3e} (< 1e-14)")
+    print(
+        f"PASS [2/3] ({label}) End-to-end Rattle FFI vs dsp: "
+        f"analytic_envelope max_diff={worst_env:.3e}, bandpass_envelope max_diff={worst_bp:.3e} (< 1e-14)"
+    )
 
-    # 3. Fused correlation parity against dsp.correlate_valid
-    ch = dsp.make_chirp(sr)
+    # 3. Fused correlation parity against dsp.correlate_valid (and _analytic_correlate_valid if present)
+    ch = dsp_mod.make_chirp(sr)
     x2s = rng.normal(0.0, 0.01, int(2 * sr))
     x2s[24000 : 24000 + len(ch)] += ch
-    n_fft = dsp._next_pow2(len(x2s) + len(ch))
+    n_fft = dsp_mod._next_pow2(len(x2s) + len(ch))
     L = len(x2s) - len(ch) + 1
     X = np.fft.rfft(x2s, n_fft)
     T = np.fft.rfft(np.asarray(ch, dtype=np.float64), n_fft)
@@ -290,11 +310,20 @@ def run_parity(lib: ctypes.CDLL) -> None:
         _ptr(xr), m, _ptr(xi), m, _ptr(tr), m, _ptr(ti), m,
         _ptr(sr_o), m, _ptr(si_o), m, _ptr(hr_o), m, _ptr(hi_o), m, m, 1,
     )
-    c_rattle = np.fft.irfft(sr_o + 1j * si_o, n_fft)[:L]
-    c_dsp = dsp.correlate_valid(x2s, ch)
+    c_rattle = np.ascontiguousarray(np.fft.irfft(sr_o + 1j * si_o, n_fft)[:L])
+    h_rattle = np.ascontiguousarray(np.fft.irfft(hr_o + 1j * hi_o, n_fft)[:L])
+    c_dsp = dsp_mod.correlate_valid(x2s, ch)
     d_corr = float(np.max(np.abs(c_rattle - c_dsp)))
     assert d_corr < 1e-12, f"corr_fused_hilbert vs dsp.correlate_valid: diff={d_corr}"
-    print(f"PASS [3/3] Rattle corr_fused_hilbert_opt vs dsp.correlate_valid: max_diff={d_corr:.3e}")
+    msg = f"PASS [3/3] ({label}) Rattle corr_fused_hilbert_opt vs dsp.correlate_valid: max_diff={d_corr:.3e}"
+    if hasattr(dsp_mod, "_analytic_correlate_valid"):
+        env_rattle = np.empty(L)
+        lib.bl_complex_envelope_opt(_ptr(c_rattle), L, _ptr(h_rattle), L, _ptr(env_rattle), L, L)
+        env_dsp = dsp_mod._analytic_correlate_valid(x2s, ch)
+        d_env = float(np.max(np.abs(env_rattle - env_dsp)))
+        assert d_env < 1e-11, f"corr_fused_hilbert env vs _analytic_correlate_valid: diff={d_env}"
+        msg += f", fused_env max_diff={d_env:.3e}"
+    print(msg)
 
 
 def run_bench(lib: ctypes.CDLL, rounds: int) -> None:
@@ -355,11 +384,18 @@ def main() -> None:
         type=pathlib.Path,
         default=REPO_DIR / "rattle_opt" / "build" / "libbeep_locator_rattle.so",
     )
+    ap.add_argument("--dsp-ref", default=None, help="Optional git ref for beep_locator/dsp.py (default: worktree)")
     ap.add_argument("--bench", action="store_true")
     ap.add_argument("--rounds", type=int, default=30)
     args = ap.parse_args()
     lib = load_lib(args.so)
-    run_parity(lib)
+    if args.dsp_ref:
+        dsp_mod = load_dsp_from_ref(args.dsp_ref)
+        label = args.dsp_ref
+    else:
+        dsp_mod = worktree_dsp
+        label = "worktree"
+    run_parity(lib, dsp_mod, label)
     if args.bench:
         run_bench(lib, args.rounds)
 
