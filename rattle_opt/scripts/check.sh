@@ -9,7 +9,7 @@
 #   6. Two-reference compatibility & independent accuracy audit + pinned CPU-0 benchmarks
 set -euo pipefail
 
-RATTLE_DSP="${RATTLE_DSP:-/home/offlineartisan/rattle}"
+RATTLE_DSP="${RATTLE_DSP:-$HOME/rattle}"
 RATTLE_OPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 REPO_DIR="$(cd "$RATTLE_OPT_DIR/.." && pwd)"
 BUILD_ROOT="$RATTLE_OPT_DIR/build"
